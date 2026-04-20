@@ -1,0 +1,197 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ENUMS
+enum Role {
+  SUPERADMIN
+  ADMIN
+  CUSTOMER_SERVICE
+  CUSTOMER
+}
+
+enum TopupStatus {
+  PENDING
+  SUCCESS
+  FAILED
+}
+
+enum OrderStatus {
+  PROCESS
+  COMPLETED
+  FAILED
+  REFUNDED
+  CANCELLED
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+// MODELS
+model User {
+  id           String   @id @default(uuid())
+  email        String   @unique
+  password     String?
+  googleId     String?  @unique
+  fullName     String
+  avatarUrl    String?  @db.Text
+  role         Role     @default(CUSTOMER)
+  tokenBalance Float    @default(0)
+  isActive     Boolean  @default(true)
+  isVerified   Boolean  @default(false) // TAMBAHAN: Untuk verifikasi email OTP
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  topups        TopupHistory[]
+  orders        ServiceOrder[]
+  tickets       Ticket[]
+  notifications Notification[]
+  logsPerformed ServiceLog[]   @relation("LogPerformer")
+  videoClips    VideoClip[]
+}
+
+// TAMBAHAN: Model untuk menyimpan OTP sementara
+model OtpCode {
+  id        String   @id @default(uuid())
+  email     String
+  code      String
+  type      OtpType // "REGISTER", "FORGOT_PASSWORD", "CHANGE_EMAIL"
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+enum OtpType {
+  REGISTER
+  FORGOT_PASSWORD
+  CHANGE_EMAIL
+}
+
+// Pengaturan Global (Untuk Kurs Topup / IDR ke Token Rate)
+model SystemSetting {
+  key         String   @id // contoh: "IDR_TO_TOKEN_RATE"
+  value       String // contoh: "100" (1 Token = Rp 100)
+  description String?  @db.Text
+  updatedAt   DateTime @updatedAt
+}
+
+// Master Data Layanan (Agar skalabel untuk fitur baru)
+model Service {
+  id          String   @id @default(uuid())
+  code        String   @unique // contoh: "VIDEO_CLIPPER"
+  name        String
+  description String?  @db.Text
+  tokenPrice  Float // Harga per penggunaan dalam bentuk token
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  orders ServiceOrder[]
+}
+
+// Riwayat Topup Saldo
+model TopupHistory {
+  id             String      @id @default(uuid())
+  userId         String
+  user           User        @relation(fields: [userId], references: [id])
+  amountIdr      Float // Nominal Rupiah yang dibayar
+  tokenConverted Float // Jumlah token yang didapat berdasarkan kurs saat itu
+  status         TopupStatus @default(PENDING)
+  paymentMethod  String?
+  paymentRef     String? // Referensi dari Payment Gateway
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+}
+
+// Riwayat Penggunaan Layanan (Order)
+model ServiceOrder {
+  id           String      @id @default(uuid())
+  orderId      String      @unique // Kode unik untuk pencarian oleh CS (cth: ORD-12345)
+  userId       String
+  user         User        @relation(fields: [userId], references: [id])
+  serviceId    String
+  service      Service     @relation(fields: [serviceId], references: [id])
+  tokenCost    Float // Harga token saat transaksi terjadi (historical)
+  status       OrderStatus @default(PROCESS)
+  resultUrl    String?     @db.Text // Menggunakan TEXT karena URL AWS S3 / Cloudinary bisa sangat panjang
+  errorMessage String?     @db.Text // Pesan error dari server video clipper bisa panjang
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  logs ServiceLog[]
+}
+
+// Log Layanan (Untuk Audit & Akses CS)
+model ServiceLog {
+  id            String       @id @default(uuid())
+  orderId       String
+  order         ServiceOrder @relation(fields: [orderId], references: [orderId])
+  action        String // Contoh: "SYSTEM_PROCESS", "CS_REFUND", "CS_CANCEL"
+  performedById String? // Siapa yang melakukan action (bisa user/CS/Admin, null jika sistem)
+  performedBy   User?        @relation("LogPerformer", fields: [performedById], references: [id])
+  notes         String?      @db.Text // Catatan CS bisa cukup panjang
+  createdAt     DateTime     @default(now())
+}
+
+// Ticket Support
+model Ticket {
+  id          String       @id @default(uuid())
+  ticketId    String       @unique // cth: TCK-9981
+  userId      String
+  user        User         @relation(fields: [userId], references: [id])
+  subject     String
+  description String       @db.Text // Keluhan pelanggan membutuhkan ruang yang luas
+  status      TicketStatus @default(OPEN)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+}
+
+// Pengumuman / Notifikasi
+model Notification {
+  id        String   @id @default(uuid())
+  userId    String? // Jika null, berarti broadcast ke semua user
+  user      User?    @relation(fields: [userId], references: [id])
+  title     String
+  message   String   @db.Text
+  isRead    Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+model SourceVideo {
+  id             String      @id @default(uuid())
+  youtubeUrl     String      @unique
+  youtubeId      String      @unique
+  title          String
+  duration       Int
+  thumbnailUrl   String?
+  segmentsData   Json? // Hasil analisis segmen AI
+  fullTranscript Json? // Tambahkan ini: Untuk simpan transkrip utuh [{start, text}]
+  createdAt      DateTime    @default(now())
+  clips          VideoClip[]
+}
+
+model VideoClip {
+  id            String      @id @default(uuid())
+  sourceVideoId String
+  sourceVideo   SourceVideo @relation(fields: [sourceVideoId], references: [id])
+  userId        String
+  user          User        @relation(fields: [userId], references: [id])
+  startTime     Int
+  endTime       Int
+  aiTitle       String      @db.Text
+  aiCaption     String      @db.Text
+  subtitleData  Json? // Tambahkan ini: Menyimpan transkrip khusus segmen ini
+  preferences   Json?
+  status        OrderStatus @default(PROCESS)
+  downloadUrl   String?     @db.Text
+  isDownloaded  Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+}
